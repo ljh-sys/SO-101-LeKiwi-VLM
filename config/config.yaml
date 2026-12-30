@@ -1,0 +1,14 @@
+# SO-101-LeKiwi-VLM 服务端运行配置（YAML）
+# 优先级：本文件 < config/config.local.yaml（可选） < .env / 系统环境变量
+
+app:
+  name: SO-101-LeKiwi-VLM
+  host: 0.0.0.0
+  port: 8000
+  log_level: info
+
+auth:
+  token_ttl_days: 30
+  login_max_attempts: 5
+  login_window_s: 300
+  login_lockout_s: 300
