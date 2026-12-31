@@ -302,8 +302,9 @@ def test_phase3_elevation_map_corridor_avoidance_and_delta_verify():
     assert d_add["reliable"] is True and d_add["confirmed_added"] is True and d_add["confirmed_removed"] is False
 
 
-def test_phase4_pointcloud_export():
-    """阶段 4：验证 3D 控制台点云导出格式。"""
+def test_phase4_pointcloud_and_lerobot_depth_schema():
+    """阶段 4：验证 3D 控制台点云导出格式与 LeRobot v2.1 可选深度图轨道 Schema。"""
+    from so101.dataset.schema import DEPTH_CAMERA_KEY, build_lerobot_info
     from so101.domain.rgbd_perception import extract_pointcloud_for_viewer
 
     calib = _make_vertical_scan_calib(zc_mm=220.0, z_table_mm=-6.0)
@@ -315,6 +316,12 @@ def test_phase4_pointcloud_export():
     assert 100 <= pc["count"] <= 1200
     assert len(pc["positions"]) == pc["count"] * 3
     assert len(pc["colors"]) == pc["count"] * 3
+
+    info_rgb = build_lerobot_info(total_episodes=1, total_frames=30, include_depth=False)
+    assert DEPTH_CAMERA_KEY not in info_rgb["features"]
+    info_rgbd = build_lerobot_info(total_episodes=1, total_frames=30, include_depth=True)
+    assert DEPTH_CAMERA_KEY in info_rgbd["features"]
+    assert info_rgbd["features"][DEPTH_CAMERA_KEY]["info"]["video.is_depth_map"] is True
 
 
 def test_self_filter_removes_gripper_points_and_gates_close_hover():
@@ -361,6 +368,37 @@ def test_self_filter_removes_gripper_points_and_gates_close_hover():
     # 2.5D 高度图构建后无异常
     emap = build_elevation_map(_make_depth_frame(h_map), _make_vertical_scan_calib())
     assert emap is not None
+
+
+def test_dataset_store_skips_depth_video_track_on_commit(tmp_path):
+    """录制提交 Episode 时仅保留 RGB 视频轨，即使帧携带 depth_jpeg_bytes 也不写出/上传深度图视频。"""
+    import json
+    from so101.dataset.schema import DEPTH_CAMERA_KEY, RecordedFrame
+    from so101.dataset.store import DatasetStore
+
+    store = DatasetStore(root=tmp_path)
+    meta = store.create_dataset(name="rgbd_test", task="pick ball", slug="rgbd_test")
+    slug = meta["slug"]
+
+    rgb_jpg = render_depth_colormap_jpeg(_make_depth_frame(np.zeros((480, 640))), quality=70)
+    depth_jpg = render_depth_colormap_jpeg(_make_depth_frame(np.full((480, 640), 40.0)), quality=70)
+    frames = [
+        RecordedFrame(
+            timestamp_s=i / 30.0,
+            state=[0.0, 0.0, 0.0, 80.0, -90.0, 50.0],
+            gripper_goal_pct=50.0,
+            jpeg_bytes=rgb_jpg,
+            depth_jpeg_bytes=depth_jpg,
+        )
+        for i in range(6)
+    ]
+    ep = store.commit_episode(slug, frames, session_id="s_rgbd", steps=2, summary="ok")
+    assert ep.get("has_depth") is False
+    assert ep.get("depth_video_key") is None
+    assert not store.episode_depth_video_path(slug, 0).exists()
+    assert store.episode_video_path(slug, 0).is_file()
+    info = json.loads((store.dataset_dir(slug) / "meta" / "info.json").read_text(encoding="utf-8"))
+    assert DEPTH_CAMERA_KEY not in info["features"]
 
 
 def test_storage_client_and_camera_settings_block_depth_video_uploads(monkeypatch, tmp_path):

@@ -6,6 +6,8 @@ const routeLoaders: Record<string, () => Promise<unknown>> = {
   '/': () => import('./views/HomeView.vue'),
   '/base': () => import('./views/BaseView.vue'),
   '/agent': () => import('./views/AgentView.vue'),
+  '/dataset': () => import('./views/DatasetView.vue'),
+  '/policy': () => import('./views/PolicyView.vue'),
   '/calibration': () => import('./views/CalibrationView.vue'),
   '/settings': () => import('./views/SettingsView.vue'),
 }
@@ -35,6 +37,16 @@ const routes: RouteRecordRaw[] = [
     path: '/agent',
     component: routeLoaders['/agent'],
     meta: { title: '智能体 · SO-101 LeKiwi' },
+  },
+  {
+    path: '/dataset',
+    component: routeLoaders['/dataset'],
+    meta: { title: '数采 · SO-101 LeKiwi' },
+  },
+  {
+    path: '/policy',
+    component: routeLoaders['/policy'],
+    meta: { title: '策略 · SO-101 LeKiwi' },
   },
   { path: '/camera', redirect: { path: '/settings', query: { tab: 'camera' } } },
   {

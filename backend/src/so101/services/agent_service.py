@@ -86,6 +86,15 @@ class AgentService:
         with state.lock:
             if state.running:
                 raise HTTPException(status_code=409, detail="智能体正在运行闭环任务中，请先停止或等待完成")
+            try:
+                from so101.policy.runner import policy_runner
+
+                if policy_runner.is_running():
+                    raise HTTPException(status_code=409, detail="ACT 策略正在运行中，请先停止策略")
+            except HTTPException:
+                raise
+            except Exception:
+                pass
             sid = session_id or uuid.uuid4().hex[:12]
             req_uid = get_current_user_id()
             req_uname = get_current_username()

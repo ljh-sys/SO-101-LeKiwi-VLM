@@ -64,6 +64,12 @@ def emergency_stop() -> dict[str, Any]:
     """全局硬件急停：立即中断智能体与 ACT 策略闭环，并将已连接舵机冻结在当前位置（防卸力砸桌）。"""
     agent_state.request_abort()
     try:
+        from so101.policy.runner import policy_runner
+
+        policy_runner.request_stop()
+    except Exception:
+        pass
+    try:
         from so101.base.controller import base_controller
 
         base_controller.trigger_estop()

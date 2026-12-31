@@ -101,6 +101,10 @@
           <BaseCameraSettingsPanel />
         </template>
 
+        <template v-else-if="activeSection === 'storage'">
+          <CloudStoragePanel />
+        </template>
+
         <template v-else>
           <header class="section-header">
             <div class="section-title-group">
@@ -344,6 +348,7 @@ import {
   SyncOutlined,
 } from '@ant-design/icons-vue'
 import CameraPanel from '../components/CameraPanel.vue'
+import CloudStoragePanel from '../components/CloudStoragePanel.vue'
 import BaseCameraSettingsPanel from '../components/BaseCameraSettingsPanel.vue'
 import BaseSettingsPanel from '../components/BaseSettingsPanel.vue'
 import { api, errorMessage } from '../api'
@@ -413,6 +418,7 @@ const SECTION_ITEMS = [
   { key: 'camera', label: '腕部相机' },
   { key: 'base_camera', label: '底盘相机' },
   { key: 'llm', label: '大模型接入' },
+  { key: 'storage', label: '云端存储' },
 ] as const
 
 type SectionKey = (typeof SECTION_ITEMS)[number]['key']
@@ -420,7 +426,7 @@ type SectionKey = (typeof SECTION_ITEMS)[number]['key']
 const visibleSections = computed(() => SECTION_ITEMS)
 
 function normalizeSection(tab: unknown): SectionKey {
-  if (tab === 'base' || tab === 'camera' || tab === 'base_camera' || tab === 'llm' || tab === 'serial') return tab
+  if (tab === 'base' || tab === 'camera' || tab === 'base_camera' || tab === 'llm' || tab === 'serial' || tab === 'storage') return tab
   return 'serial'
 }
 

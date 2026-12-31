@@ -1715,7 +1715,73 @@ def run_closed_loop(
         if "subtask_runner" in locals() and subtask_runner.active:
             subtask_runner.mark_finished(final_status)
             state.set_plan(subtask_runner.ui_plan())
-        if (
+        if recorder_hook is not None:
+            try:
+                from so101.dataset.recorder import dataset_collector
+
+                can_return_scan = (
+                    getattr(recorder_hook, "auto_return_scan", True)
+                    and not spec.dry_run
+                    and not abort_event.is_set()
+                    and bus is not None
+                    and scan_ticks_map is not None
+                )
+                # 任务成功时将「回到扫描位」纳入本条数采视频与关节轨迹，形成 扫描位 -> 抓取/投放 -> 回到扫描位 的完整闭环
+                if final_status == "success" and can_return_scan:
+                    try:
+                        cur_t = get_ticks()
+                        already_at_scan = ("ctx" in locals() and bool(ctx.at_scan_pose)) or _is_at_scan_pose(
+                            cur_t, scan_ticks_map
+                        )
+                        if already_at_scan:
+                            logger.debug("任务成功结束时已在扫描位附近，跳过重复回扫")
+                        else:
+                            dataset_collector.set_returning_scan()
+                            recorder_hook.on_tool_start("scan_tabletop")
+                            try:
+                                ret_target = dict(scan_ticks_map)
+                                ret_target[6] = cur_t.get(6, kinematics.gripper_open_tick())
+                                safe_move_to_preset(bus, cur_t, ret_target, abort_fn=abort_event.is_set)
+                            finally:
+                                recorder_hook.on_tool_end("scan_tabletop", 0.0)
+                    except Exception as ret_exc:
+                        logger.warning("数采闭环自动回扫描位失败（已忽略）: %s", ret_exc)
+
+                with state.lock:
+                    recorded_steps = list(state.data.get("steps") or [])
+                rec_res = recorder_hook.finish(
+                    final_status=final_status,
+                    final_summary=final_summary,
+                    steps=recorded_steps,
+                    async_commit=not spec.dry_run,
+                )
+
+                # 任务失败/未完成但未急停时，仍于丢弃后自动安全回扫描位方便直接重采
+                if final_status != "success" and can_return_scan:
+                    try:
+                        cur_t = get_ticks()
+                        if _is_at_scan_pose(cur_t, scan_ticks_map):
+                            logger.debug("任务未成功结束时已在扫描位附近，跳过重复回扫")
+                        else:
+                            dataset_collector.set_returning_scan()
+                            ret_target = dict(scan_ticks_map)
+                            ret_target[6] = cur_t.get(6, kinematics.gripper_open_tick())
+                            safe_move_to_preset(bus, cur_t, ret_target, abort_fn=abort_event.is_set)
+                    except Exception as ret_exc:
+                        logger.warning("数采后自动回扫描位失败（已忽略）: %s", ret_exc)
+
+                dataset_collector.finish_session(rec_res)
+            except Exception as rec_exc:
+                logger.exception("数采录制收尾异常")
+                try:
+                    from so101.dataset.recorder import dataset_collector
+
+                    dataset_collector.finish_session(
+                        {"outcome": "error", "reason": f"数采收尾异常: {rec_exc}", "episode": None}
+                    )
+                except Exception:
+                    pass
+        elif (
             final_status == "success"
             and not spec.dry_run
             and not abort_event.is_set()

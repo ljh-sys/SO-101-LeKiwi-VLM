@@ -11,7 +11,7 @@ from fastapi.staticfiles import StaticFiles
 
 from so101.core import config
 from so101.core.anti_abuse import is_blocked_bot_ua, is_scanner_probe_path, scanner_guard
-from so101.api.routers import agent, auth, base, calibration, camera, servo, settings, teach
+from so101.api.routers import agent, auth, base, calibration, camera, dataset, policy, servo, settings, teach
 from so101.container import build_container
 from so101.core.app_config import get_app_config
 from so101.core.auth import (
@@ -27,7 +27,7 @@ from so101.core.errors import AppError
 from so101.hardware.runtime import runtime
 from so101.repositories import agent_repo, database, user_repo
 
-SPA_ROUTES = ("/", "/base", "/teach", "/settings", "/camera", "/agent", "/arm", "/calibration")
+SPA_ROUTES = ("/", "/base", "/teach", "/settings", "/camera", "/agent", "/dataset", "/policy", "/arm", "/calibration")
 _PUBLIC_API_PATHS = frozenset(
     {
         "/api/auth/login",
@@ -97,6 +97,16 @@ async def _lifespan(_app: FastAPI) -> AsyncIterator[None]:
     finally:
         cancel_prewarm.set()
         try:
+            from so101.dataset.recorder import dataset_collector
+
+            if dataset_collector.has_pending_saves():
+                log.info("正在等待后台数采轨迹编码上传完成后退出...")
+                drained = dataset_collector.wait_pending_saves(timeout_s=20.0)
+                if not drained:
+                    log.warning("停机等待后台数采入库超时（20s），部分未完成任务可能中断")
+        except Exception as exc:
+            log.warning("停机排空后台数采队列异常: %s", exc)
+        try:
             base_controller.shutdown()
         except Exception as exc:
             log.warning("底盘控制器关闭异常: %s", exc)
@@ -144,7 +154,7 @@ def _etag_matches(if_none_match: str, etag: str) -> bool:
 class _SelectiveGZipMiddleware:
     """对静态资源与常规 JSON 响应启用 Brotli/GZip 压缩与 ETag/304 协商缓存，跳过实时视频流/SSE 避免缓冲延迟。"""
 
-    _SKIP_PREFIXES = ("/api/camera/stream", "/api/agent/stream")
+    _SKIP_PREFIXES = ("/api/camera/stream", "/api/agent/stream", "/api/dataset/stream")
     _CACHE_PREFIXES = ("/assets/", "/robot/")
     _CACHE_MAX_BYTES = 2 * 1024 * 1024  # 单文件 <= 2MB 才缓存压缩体（涵盖全部 JS/CSS 与 836KB 3D 合并包）
 
@@ -447,6 +457,8 @@ def create_app() -> FastAPI:
     app.include_router(calibration.router)
     app.include_router(teach.create_router(container.teach_service))
     app.include_router(agent.create_router(container.agent_service))
+    app.include_router(dataset.create_router(container.agent_service))
+    app.include_router(policy.router)
     app.include_router(base.router)
 
     for route in SPA_ROUTES:
