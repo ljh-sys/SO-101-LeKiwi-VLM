@@ -445,12 +445,23 @@ class BaseController:
             return raw
 
     def _control_loop(self) -> None:
+        from so101.hardware.runtime import runtime as arm_runtime
+
         dt = 0.025
         last_poll = 0.0
         while not self._stop_evt.is_set():
             t0 = time.monotonic()
-            self.step_once(dt, t0)
-            if t0 - last_poll >= 0.20:
+            raw = self.step_once(dt, t0)
+            base_active = raw != (0, 0, 0) or any(
+                abs(v) > 1e-4 for v in (self._target_vx, self._target_vy, self._target_omega)
+            )
+            if base_active:
+                poll_interval = 0.20
+            elif arm_runtime.is_motion_active:
+                poll_interval = 1.00
+            else:
+                poll_interval = 0.40
+            if t0 - last_poll >= poll_interval:
                 last_poll = t0
                 bus = self._get_bus()
                 with self._lock:

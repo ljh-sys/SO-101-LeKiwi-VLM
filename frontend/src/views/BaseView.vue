@@ -308,6 +308,98 @@
         </div>
       </div>
 
+      <!-- 左上角腕部视角画中画（PC 端与移动端横屏共用自适应定位） -->
+      <div
+        v-if="!wristCollapsed"
+        class="wrist-pip"
+        :class="{ expanded: wristExpanded, offline: !wristStreamUrl || wristError }"
+        @pointerdown.stop
+      >
+        <img
+          v-if="wristStreamUrl && !wristError"
+          :key="wristNonce"
+          :src="wristStreamUrl"
+          alt="腕部相机视角"
+          class="wrist-pip-img"
+          decoding="async"
+          draggable="false"
+          @load="onWristLoad"
+          @error="onWristError"
+          @dblclick="wristExpanded = !wristExpanded"
+        />
+        <div v-else class="wrist-pip-empty">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M10.5 6H15l1.5 2H19a2 2 0 0 1 2 2v7.5" />
+            <path d="M18.5 19H5a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h2.2" />
+            <path d="M3 3l18 18" />
+          </svg>
+          <span>{{ wristDevice ? '腕部信号中断' : '腕部未配置' }}</span>
+          <div class="wrist-pip-empty-actions">
+            <button type="button" class="wp-chip" @click="reconnectWrist">重试</button>
+            <button type="button" class="wp-chip ghost" @click="openWristCameraSettings">设置</button>
+          </div>
+        </div>
+
+        <div class="wrist-pip-bar">
+          <span class="wp-tag">
+            <i class="live-dot" :class="{ on: wristLive && !wristError }" />
+            <span>腕部</span>
+          </span>
+          <div class="wp-actions">
+            <button
+              type="button"
+              class="wp-btn"
+              :title="wristExpanded ? '还原尺寸' : '放大画面'"
+              :aria-label="wristExpanded ? '还原尺寸' : '放大画面'"
+              @click="wristExpanded = !wristExpanded"
+            >
+              <svg v-if="!wristExpanded" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9.5 2.5h4v4M13.5 2.5 9 7M6.5 13.5h-4v-4M2.5 13.5 7 9" />
+              </svg>
+              <svg v-else viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M9.5 6.5h4M9.5 6.5v-4M13.5 2.5 9.5 6.5M6.5 9.5h-4M6.5 9.5v4M2.5 13.5 6.5 9.5" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="wp-btn"
+              title="重连腕部画面"
+              aria-label="重连腕部画面"
+              @click="reconnectWrist"
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M13 8a5 5 0 1 1-1.3-3.4" />
+                <path d="M13 3v2.6h-2.6" />
+              </svg>
+            </button>
+            <button
+              type="button"
+              class="wp-btn"
+              title="收起腕部画面"
+              aria-label="收起腕部画面"
+              @click="wristCollapsed = true"
+            >
+              <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round">
+                <path d="M3.5 8h9" />
+              </svg>
+            </button>
+          </div>
+        </div>
+      </div>
+
+      <button
+        v-else
+        type="button"
+        class="wrist-pip-pill"
+        title="展开腕部视角"
+        aria-label="展开腕部视角"
+        @pointerdown.stop
+        @click="expandWristPip"
+      >
+        <i class="live-dot" :class="{ on: Boolean(wristDevice) }" />
+        <span>腕部</span>
+      </button>
+
       <!-- 移动端右上角：机械臂智能体悬浮球 + 极简指令浮窗 -->
       <button
         type="button"
@@ -741,7 +833,7 @@ import { computed, onActivated, onDeactivated, onMounted, onUnmounted, reactive,
 import { useRouter } from 'vue-router'
 import { App as AntApp } from 'ant-design-vue'
 import { api, errorMessage } from '../api'
-import type { AgentRunStatusResponse } from '../types'
+import type { AgentRunStatusResponse, SettingsResponse } from '../types'
 import {
   assignBaseMotorId,
   clearBaseEstop,
@@ -1003,6 +1095,101 @@ async function retryCamera(): Promise<void> {
   } finally {
     camProbing.value = false
   }
+}
+
+// 左上角腕部相机画中画状态
+const wristDevice = ref('')
+const wristResolution = ref('640x480')
+const wristRotation = ref(0)
+const wristLive = ref(false)
+const wristError = ref(false)
+const wristNonce = ref(Date.now())
+const wristCollapsed = ref(false)
+const wristExpanded = ref(false)
+let wristRetryTimer: ReturnType<typeof setTimeout> | null = null
+
+const wristStreamUrl = computed(() => {
+  if (!viewActive.value || wristCollapsed.value || !wristDevice.value) return ''
+  const [w, h] = wristResolution.value.split('x').map(Number)
+  const qs = new URLSearchParams({
+    device: wristDevice.value,
+    width: String(w || 640),
+    height: String(h || 480),
+    fps: '30',
+    max_fps: '15',
+    rotate: String(wristRotation.value || 0),
+    t: String(wristNonce.value),
+  })
+  return `/api/camera/stream?${qs.toString()}`
+})
+
+function clearWristRetry(): void {
+  if (wristRetryTimer) {
+    clearTimeout(wristRetryTimer)
+    wristRetryTimer = null
+  }
+}
+
+function onWristLoad(): void {
+  clearWristRetry()
+  wristLive.value = true
+  wristError.value = false
+}
+
+function onWristError(): void {
+  wristLive.value = false
+  wristError.value = true
+  if (!viewActive.value || wristCollapsed.value || !wristDevice.value) return
+  if (wristRetryTimer) return
+  wristRetryTimer = setTimeout(() => {
+    wristRetryTimer = null
+    if (viewActive.value && !wristCollapsed.value && wristDevice.value) {
+      wristError.value = false
+      wristNonce.value = Date.now()
+    }
+  }, 2000)
+}
+
+async function loadWristCamera(): Promise<void> {
+  try {
+    const s = await api<SettingsResponse>('/api/settings')
+    const dev = (s.camera_device || '').trim()
+    const res = s.camera_resolution || '640x480'
+    const rot = Number(s.camera_rotation || 0)
+    const changed = dev !== wristDevice.value || res !== wristResolution.value || rot !== wristRotation.value
+    wristDevice.value = dev
+    wristResolution.value = res
+    wristRotation.value = rot
+    if (changed || wristError.value) {
+      wristError.value = false
+      wristNonce.value = Date.now()
+    }
+  } catch {
+    // 忽略瞬时网络错误
+  }
+}
+
+function reconnectWrist(): void {
+  clearWristRetry()
+  wristLive.value = false
+  wristError.value = false
+  void loadWristCamera().finally(() => {
+    wristNonce.value = Date.now()
+  })
+}
+
+function expandWristPip(): void {
+  wristCollapsed.value = false
+  reconnectWrist()
+}
+
+async function openWristCameraSettings(): Promise<void> {
+  document.documentElement.classList.remove('base-mobile-immersive')
+  document.documentElement.classList.remove('fpv-fullscreen')
+  if (isFullscreen.value) {
+    await toggleFullscreen()
+  }
+  await router.push({ path: '/settings', query: { tab: 'camera' } })
 }
 
 async function openBaseCameraSettings(): Promise<void> {
@@ -1490,6 +1677,7 @@ function activateCockpit(): void {
   document.documentElement.classList.add('base-mobile-immersive')
   retainBaseSocket()
   void refreshCamera()
+  void loadWristCamera()
   startDriveLoop()
 }
 
@@ -1499,6 +1687,8 @@ function deactivateCockpit(): void {
   mobileRailOpen.value = false
   agentPanelOpen.value = false
   stopAgentPoll()
+  clearWristRetry()
+  wristLive.value = false
   document.documentElement.classList.remove('base-mobile-immersive')
   document.documentElement.classList.remove('fpv-fullscreen')
   if (isFullscreen.value) {
@@ -2429,6 +2619,165 @@ html.fpv-fullscreen .app-header {
   font-size: 12px;
 }
 
+/* 左上角腕部视角画中画（PC 默认） */
+.wrist-pip {
+  position: absolute;
+  top: 66px;
+  left: 16px;
+  width: clamp(232px, 21vw, 312px);
+  aspect-ratio: 4 / 3;
+  border-radius: 14px;
+  overflow: hidden;
+  background: rgba(10, 15, 28, 0.72);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.08);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  z-index: 8;
+  transition: width 0.22s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.18s ease, box-shadow 0.18s ease;
+}
+.wrist-pip:hover {
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.wrist-pip.expanded {
+  width: clamp(340px, 34vw, 480px);
+  z-index: 11;
+}
+.wrist-pip-img {
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  user-select: none;
+  background: #060913;
+}
+.wrist-pip-empty {
+  width: 100%;
+  height: 100%;
+  padding: 28px 12px 12px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  color: rgba(203, 213, 225, 0.85);
+  font-size: 11.5px;
+  text-align: center;
+}
+.wrist-pip-empty svg {
+  width: 22px;
+  height: 22px;
+  color: rgba(148, 163, 184, 0.8);
+}
+.wrist-pip-empty-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+}
+.wp-chip {
+  height: 22px;
+  padding: 0 9px;
+  border-radius: 999px;
+  border: none;
+  background: rgba(255, 255, 255, 0.92);
+  color: #0f172a;
+  font-size: 11px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.wp-chip.ghost {
+  background: rgba(255, 255, 255, 0.12);
+  color: #e2e8f0;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+}
+.wrist-pip-bar {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  height: 30px;
+  padding: 0 6px 0 9px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: linear-gradient(180deg, rgba(6, 10, 20, 0.72) 0%, rgba(6, 10, 20, 0) 100%);
+  pointer-events: none;
+}
+.wp-tag {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.03em;
+  color: rgba(248, 250, 252, 0.94);
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+.wp-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  pointer-events: auto;
+  opacity: 0.72;
+  transition: opacity 0.15s ease;
+}
+.wrist-pip:hover .wp-actions {
+  opacity: 1;
+}
+.wp-btn {
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: none;
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.56);
+  color: rgba(241, 245, 249, 0.94);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition: background-color 0.14s ease, transform 0.12s ease;
+}
+.wp-btn:hover {
+  background: rgba(255, 255, 255, 0.22);
+}
+.wp-btn:active {
+  transform: scale(0.92);
+}
+.wp-btn svg {
+  width: 12px;
+  height: 12px;
+}
+.wrist-pip-pill {
+  position: absolute;
+  top: 66px;
+  left: 16px;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.62);
+  backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(14px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.34);
+  color: #f8fafc;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  z-index: 8;
+  transition: background-color 0.15s ease, transform 0.12s ease;
+}
+.wrist-pip-pill:hover {
+  background: rgba(15, 23, 42, 0.8);
+}
+.wrist-pip-pill:active {
+  transform: scale(0.96);
+}
+
 /* =========================================================
    移动端 DJI 全屏横屏纯方向箭头操控台
    ========================================================= */
@@ -2763,6 +3112,61 @@ html.fpv-fullscreen .app-header {
   .dji-mode-btn.active {
     background: rgba(255, 255, 255, 0.94);
     color: #0f172a;
+  }
+
+  /* 左上角腕部视角画中画（移动端横屏紧凑安全区，避开底部十字方向键） */
+  .wrist-pip {
+    top: 48px;
+    left: max(16px, env(safe-area-inset-left));
+    width: clamp(118px, 21vw, 164px);
+    max-height: calc(100% - 216px);
+    border-radius: 10px;
+    z-index: 10;
+  }
+  .wrist-pip.expanded {
+    width: clamp(188px, 36vw, 272px);
+    max-height: calc(100% - 148px);
+    z-index: 14;
+  }
+  .wrist-pip-bar {
+    height: 24px;
+    padding: 0 4px 0 7px;
+  }
+  .wp-tag {
+    font-size: 10px;
+  }
+  .wp-actions {
+    opacity: 0.95;
+  }
+  .wp-btn {
+    width: 20px;
+    height: 20px;
+  }
+  .wp-btn svg {
+    width: 11px;
+    height: 11px;
+  }
+  .wrist-pip-empty {
+    padding: 20px 6px 6px;
+    font-size: 10px;
+    gap: 4px;
+  }
+  .wrist-pip-empty svg {
+    width: 16px;
+    height: 16px;
+  }
+  .wp-chip {
+    height: 18px;
+    padding: 0 7px;
+    font-size: 10px;
+  }
+  .wrist-pip-pill {
+    top: 48px;
+    left: max(16px, env(safe-area-inset-left));
+    height: 26px;
+    padding: 0 10px;
+    font-size: 11px;
+    z-index: 10;
   }
 
   /* 右上角机械臂智能体悬浮球 + 极简指令浮窗 */
