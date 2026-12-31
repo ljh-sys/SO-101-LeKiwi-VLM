@@ -170,7 +170,8 @@ def _compute_far_drop_ff(
     if r > 360.0:
         ff_r *= max(0.0, (390.0 - r) / 30.0)
     ff_dx, ff_dy = _clamp_xy(dx + ff_r * (dx / r), dy + ff_r * (dy / r), drop_z)
-    ff_z = min(12.5, 2.0 + excess_r * 0.13)
+    # 实测 r=330~360mm 满臂展持物投放时，原有 12.5mm 上抬仍残留 6~7mm Z 向下垂；超远端追加分段补偿消除擦框沿
+    ff_z = min(19.5, 2.0 + excess_r * 0.13 + max(0.0, r - 295.0) * 0.15)
     z_cap = min(_cp().kinematics.Z_MAX_MM, clear_z - 5.0)
     ff_drop_z = min(z_cap, drop_z + ff_z) if z_cap >= drop_z else drop_z
     return ff_dx, ff_dy, ff_drop_z, True
@@ -237,6 +238,15 @@ def execute_place_xy(
         clearance_mm=0.0,
         grip_center_up_mm=grip_center_up_mm,
     )
+    # 若仅因单动爪偏移把外缘容器落点微推出三维球形包络（<=18mm），柔和回拉至安全球形包络内，
+    # 杜绝 0.1mm 边界抖动导致抓放接力空中断链（需多等 3s+ 重调 place_pixel）
+    ok_env_drop, _ = _cp().kinematics.check_spherical_reach(dx, dy, drop_z, margin_mm=10.0)
+    if not ok_env_drop:
+        clamped_dx, clamped_dy = _clamp_xy(dx, dy, drop_z)
+        pull_mm = math.hypot(clamped_dx - dx, clamped_dy - dy)
+        ok_env_clamped, _ = _cp().kinematics.check_spherical_reach(clamped_dx, clamped_dy, drop_z, margin_mm=10.0)
+        if ok_env_clamped and pull_mm <= 18.0:
+            dx, dy = clamped_dx, clamped_dy
 
     # 通用连续越障净空模型：由被夹物体宽度与高度共同推导指尖下方的真实悬垂长度，
     # 连续适配任意尺寸物体（薄件/圆球/高容器/堆叠块），不依赖特定物体硬编码；远端不可达时自动阶梯回退。

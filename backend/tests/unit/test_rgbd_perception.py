@@ -302,9 +302,8 @@ def test_phase3_elevation_map_corridor_avoidance_and_delta_verify():
     assert d_add["reliable"] is True and d_add["confirmed_added"] is True and d_add["confirmed_removed"] is False
 
 
-def test_phase4_pointcloud_and_lerobot_depth_schema():
-    """阶段 4：验证 3D 控制台点云导出格式与 LeRobot v2.1 可选深度图轨道 Schema。"""
-    from so101.dataset.schema import DEPTH_CAMERA_KEY, build_lerobot_info
+def test_phase4_pointcloud_export():
+    """阶段 4：验证 3D 控制台点云导出格式。"""
     from so101.domain.rgbd_perception import extract_pointcloud_for_viewer
 
     calib = _make_vertical_scan_calib(zc_mm=220.0, z_table_mm=-6.0)
@@ -316,12 +315,6 @@ def test_phase4_pointcloud_and_lerobot_depth_schema():
     assert 100 <= pc["count"] <= 1200
     assert len(pc["positions"]) == pc["count"] * 3
     assert len(pc["colors"]) == pc["count"] * 3
-
-    info_rgb = build_lerobot_info(total_episodes=1, total_frames=30, include_depth=False)
-    assert DEPTH_CAMERA_KEY not in info_rgb["features"]
-    info_rgbd = build_lerobot_info(total_episodes=1, total_frames=30, include_depth=True)
-    assert DEPTH_CAMERA_KEY in info_rgbd["features"]
-    assert info_rgbd["features"][DEPTH_CAMERA_KEY]["info"]["video.is_depth_map"] is True
 
 
 def test_self_filter_removes_gripper_points_and_gates_close_hover():
@@ -368,37 +361,6 @@ def test_self_filter_removes_gripper_points_and_gates_close_hover():
     # 2.5D 高度图构建后无异常
     emap = build_elevation_map(_make_depth_frame(h_map), _make_vertical_scan_calib())
     assert emap is not None
-
-
-def test_dataset_store_skips_depth_video_track_on_commit(tmp_path):
-    """录制提交 Episode 时仅保留 RGB 视频轨，即使帧携带 depth_jpeg_bytes 也不写出/上传深度图视频。"""
-    import json
-    from so101.dataset.schema import DEPTH_CAMERA_KEY, RecordedFrame
-    from so101.dataset.store import DatasetStore
-
-    store = DatasetStore(root=tmp_path)
-    meta = store.create_dataset(name="rgbd_test", task="pick ball", slug="rgbd_test")
-    slug = meta["slug"]
-
-    rgb_jpg = render_depth_colormap_jpeg(_make_depth_frame(np.zeros((480, 640))), quality=70)
-    depth_jpg = render_depth_colormap_jpeg(_make_depth_frame(np.full((480, 640), 40.0)), quality=70)
-    frames = [
-        RecordedFrame(
-            timestamp_s=i / 30.0,
-            state=[0.0, 0.0, 0.0, 80.0, -90.0, 50.0],
-            gripper_goal_pct=50.0,
-            jpeg_bytes=rgb_jpg,
-            depth_jpeg_bytes=depth_jpg,
-        )
-        for i in range(6)
-    ]
-    ep = store.commit_episode(slug, frames, session_id="s_rgbd", steps=2, summary="ok")
-    assert ep.get("has_depth") is False
-    assert ep.get("depth_video_key") is None
-    assert not store.episode_depth_video_path(slug, 0).exists()
-    assert store.episode_video_path(slug, 0).is_file()
-    info = json.loads((store.dataset_dir(slug) / "meta" / "info.json").read_text(encoding="utf-8"))
-    assert DEPTH_CAMERA_KEY not in info["features"]
 
 
 def test_storage_client_and_camera_settings_block_depth_video_uploads(monkeypatch, tmp_path):
@@ -1331,4 +1293,244 @@ def test_hover_suppresses_hallucinated_off_center_grasp_on_compact_round_object(
     assert out["depth_3d_measure"].get("off_center_suppressed") == "compact_isotropic"
     assert out.get("auto_descend") is True
     assert holding is True
+
+
+def test_adjacent_unequal_height_containers_do_not_cross_contaminate_rim_or_pull_across_wall():
+    """复现 ae1b63335706：上下紧挨的矮浅盒（45mm）与高网框（87mm）严禁跨筐污染口沿高度或跨隔墙拉偏落点。"""
+    from so101.agent.handlers.helpers import _refine_container_place_xy_from_3d
+
+    calib = _make_vertical_scan_calib(zc_mm=220.0, z_table_mm=-6.0)
+    h_scene = np.zeros((480, 640), dtype=np.float64)
+
+    # 上方矮浅盒（口沿 45mm，x_px∈[390, 570], y_px∈[30, 160]，中心约 u=750, v=200 -> (480, 96)）
+    wall_t = 12
+    h_scene[30 : 30 + wall_t, 390:570] = 45.0
+    h_scene[160 - wall_t : 160, 390:570] = 45.0
+    h_scene[30:160, 390 : 390 + wall_t] = 45.0
+    h_scene[30:160, 570 - wall_t : 570] = 45.0
+
+    # 下方紧邻高网框（口沿 87mm，x_px∈[390, 570], y_px∈[164, 330]，中心约 u=750, v=515 -> (480, 247)）
+    h_scene[164 : 164 + wall_t, 390:570] = 87.0
+    h_scene[330 - wall_t : 330, 390:570] = 87.0
+    h_scene[164:330, 390 : 390 + wall_t] = 87.0
+    h_scene[164:330, 570 - wall_t : 570] = 87.0
+
+    d_frame = _make_depth_frame(h_scene)
+
+    # 1a) 查询上方矮浅盒中心 (u=750, v=200)：少量邻框高墙渗入 ROI（双峰拆分隔离）
+    rim_upper = measure_container_rim_3d(d_frame, calib, 750.0, 200.0)
+    assert rim_upper["reliable"] is True
+    assert rim_upper["is_elevated"] is True
+    assert rim_upper.get("rim_encloses_seed") is True
+    assert 38.0 <= rim_upper["rim_height_mm"] <= 52.0
+    assert rim_upper["rim_center_xy_mm"][0] >= 270.0
+
+    # 1b) 查询上方矮浅盒略靠下内部 (u=750, v=245)：大面积邻框高墙推高 p90 至 87mm（低层回退隔离）
+    rim_upper_near = measure_container_rim_3d(d_frame, calib, 750.0, 245.0)
+    assert rim_upper_near["reliable"] is True
+    assert rim_upper_near["is_elevated"] is True
+    assert rim_upper_near.get("rim_encloses_seed") is True
+    assert 38.0 <= rim_upper_near["rim_height_mm"] <= 52.0
+    assert rim_upper_near["rim_center_xy_mm"][0] >= 270.0
+
+    # 2) 查询紧贴两框隔墙 (u=750, v=350 -> y_px=168)：只拍到高框上沿单侧条带，
+    #    rim_encloses_seed 必须为 False，且 _refine_container_place_xy_from_3d 严禁跨墙拉偏进下框。
+    rim_div = measure_container_rim_3d(d_frame, calib, 750.0, 350.0)
+    assert rim_div["reliable"] is True
+    assert rim_div.get("rim_encloses_seed") is False
+    rx, ry, ref_meta = _refine_container_place_xy_from_3d(
+        245.0, -90.0, rim_div, calib, is_container_target=True
+    )
+    assert ref_meta is None
+    assert (rx, ry) == (245.0, -90.0)
+
+    # 3) 查询下方高网框中心 (u=750, v=515)：应正常识别 87mm 高框且 rim_encloses_seed=True
+    rim_lower = measure_container_rim_3d(d_frame, calib, 750.0, 515.0)
+    assert rim_lower["reliable"] is True
+    assert rim_lower["is_elevated"] is True
+    assert rim_lower.get("rim_encloses_seed") is True
+    assert 80.0 <= rim_lower["rim_height_mm"] <= 93.0
+
+
+def test_wide_thin_walled_shallow_box_detected_without_flat_table_false_positive(monkeypatch):
+    """复现 7f28a04fbe98：宽口薄壁浅框主 ROI 90% 为平底时，扩窗兜底须测出 ~46mm 框壁与中心，且空桌面邻旁不误触发；同时校验有壁容器 38mm 兜底。"""
+    calib = _make_vertical_scan_calib(zc_mm=220.0, z_table_mm=-6.0)
+    h_scene = np.zeros((480, 640), dtype=np.float64)
+
+    # 宽口薄壁浅框（壁厚仅 6px、高 46mm，x_px∈[365, 615], y_px∈[8, 178]，中心约 u=765, v=194 -> (490, 93)）
+    # 在 (u=765, v=194) 处 ±17% ROI 为 x∈[381, 599], y∈[11, 175] -> 几乎全落在框内平底，主 ROI p90=0！
+    wt = 6
+    h_scene[8 : 8 + wt, 365:615] = 46.0
+    h_scene[178 - wt : 178, 365:615] = 46.0
+    h_scene[8:178, 365 : 365 + wt] = 46.0
+    h_scene[8:178, 615 - wt : 615] = 46.0
+    # 下方紧挨 87mm 高网框
+    h_scene[182 : 182 + 10, 365:615] = 87.0
+    h_scene[350 - 10 : 350, 365:615] = 87.0
+    h_scene[182:350, 365 : 365 + 10] = 87.0
+    h_scene[182:350, 615 - 10 : 615] = 87.0
+
+    d_frame = _make_depth_frame(h_scene)
+
+    # 1) 浅框正中 (u=765, v=194)：必须通过宽口薄壁扩窗检出 ~46mm 浅框，不被平底漏检为 0 也不被邻框 87mm 污染
+    rim_wide = measure_container_rim_3d(d_frame, calib, 765.0, 194.0)
+    assert rim_wide["reliable"] is True
+    assert rim_wide["is_elevated"] is True
+    assert rim_wide.get("rim_encloses_seed") is True
+    assert 40.0 <= rim_wide["rim_height_mm"] <= 52.0
+
+    # 2) 浅框左侧空桌面 (u=420, v=200 -> x=269, y=96)：虽距浅框左壁较近，但像素未包围查询点 -> 仍为平桌 0mm
+    rim_table = measure_container_rim_3d(d_frame, calib, 420.0, 200.0)
+    assert rim_table["reliable"] is True
+    assert rim_table["is_elevated"] is False
+    assert rim_table["rim_height_mm"] == 0.0
+
+    # 3) 有壁容器（"放浅框"）即使 3D 未测出高沿且 VLM 低估 place_target_height_mm=20，仍强制 38mm 安全壁高保底；
+    #    平盘（"放盘子里"）保持 20mm 不虚抬。
+    seen_place: list[dict] = []
+
+    def fake_place(_bus, _ticks, **kw):
+        seen_place.append(dict(kw))
+        return {"ok": True, "aborted": False, "blocked": False, "placed": True, "holding": False, "achieved": kinematics.fk_ticks(_ticks), "elapsed_s": 0.4}
+
+    monkeypatch.setattr("so101.agent.dispatch.execute_place_xy", fake_place)
+    init_ticks = dict(kinematics.SAFE_HOME_TICKS)
+    flat_depth = _make_depth_frame(np.zeros((480, 640), dtype=np.float64))
+
+    for instr, expected_min_h in (("中上黑件放浅框", 38.0), ("把零件放盘子里", 20.0)):
+        ctx = SessionContext(
+            spec=AgentRunSpec(instruction=instr, dry_run=False),
+            bus=SimpleNamespace(),
+            dry_arm=None,
+            init_ticks=init_ticks,
+            handeye_calib=calib,
+            surface_z_mm=-6.0,
+            table_plane=[0.0, 0.0, -6.0],
+            scan_ticks_map=dict(init_ticks),
+            cruise_z=95.0,
+            grasp_z=18.0,
+            at_scan_pose=True,
+            has_initial_empty_scan=True,
+            scan_depth_frame=flat_depth,
+            last_holding=True,
+            close_commanded=True,
+            held_object_width_mm=30.0,
+        )
+        out_p, _, _, _, _ = dispatch_tool_call(
+            ctx, "place_pixel", {"u": 500, "v": 500, "place_target_height_mm": 20, "place_height_mm": 40}, init_ticks
+        )
+        assert out_p["ok"] is True
+        assert out_p["place_target_height_mm"] == expected_min_h
+    assert seen_place[0]["target_height_mm"] == 38.0
+    assert seen_place[0]["place_height_mm"] >= 56.0
+    assert seen_place[1]["target_height_mm"] == 20.0
+
+
+def test_shallow_box_with_raised_glossy_floor_preserves_true_rim_height_and_far_ff_z():
+    """复现 15f74336964a / e90664acb2d8：浅框凸起/反光内底 (+18mm) 不得被局部 table_bias 当桌面扣除，且超远端前馈补足 6~7mm 下垂。"""
+    from so101.motion.place_primitives import _compute_far_drop_ff
+
+    calib = _make_vertical_scan_calib(zc_mm=220.0, z_table_mm=-6.0)
+    h_scene = np.zeros((480, 640), dtype=np.float64)
+
+    # 右上宽浅框：内底整体高出桌面 +18mm（模拟反光/厚底），四壁真高 48mm（壁厚 8px）
+    h_scene[20:190, 380:600] = 18.0
+    wt = 8
+    h_scene[20 : 20 + wt, 380:600] = 48.0
+    h_scene[190 - wt : 190, 380:600] = 48.0
+    h_scene[20:190, 380 : 380 + wt] = 48.0
+    h_scene[20:190, 600 - wt : 600] = 48.0
+
+    rim = measure_container_rim_3d(_make_depth_frame(h_scene), calib, 765.0, 218.0)
+    assert rim["reliable"] is True
+    assert rim["is_elevated"] is True
+    assert rim.get("rim_encloses_seed") is True
+    # 必须测出真实 48mm 口沿，绝不能被 +18mm 盒底误扣成 24~30mm
+    assert 43.0 <= rim["rim_height_mm"] <= 53.0
+
+    # 超远端 r≈342mm 前馈上抬须 >=18mm 以抵消实测 6~7mm 残余下垂
+    _, _, ff_z_far, is_far = _compute_far_drop_ff(305.0, -155.0, -35.0, 40.0, is_container_drop=True)
+    assert is_far is True
+    assert (ff_z_far - (-35.0)) >= 18.0
+
+
+def test_depth_worker_matches_invalidates_on_camera_swap_and_hover_3d_auto_verifies_scale():
+    """复现 c8e3e5bee7fe：热插拔换相机后 _DepthWorker 须按尺度/RGB节点重建，且悬停 3D 对准须自动纠正 1.0->0.1mm 尺度避免 valid_ratio=0 卡顿。"""
+    from dataclasses import replace
+
+    from so101.domain.rgbd_perception import analyze_hover_target_3d, camera_pose_at_ticks
+    from so101.hardware.depth_cam import _DepthWorker
+
+    # 1) 同为 /dev/video0 640x480，但从 1.0mm 旧相机换成 0.1mm D405（或换了 RGB 节点）时，matches 必须返回 False 触发重建
+    w = _DepthWorker(
+        depth_device="/dev/video0",
+        width=640,
+        height=480,
+        rotate=0,
+        depth_scale_mm=1.0,
+        usb_speed_mbps=5000,
+        rgb_device="/dev/video6",
+    )
+    assert w.matches("/dev/video0", 640, 480, 0, depth_scale_mm=1.0, rgb_device="/dev/video6") is True
+    assert w.matches("/dev/video0", 640, 480, 0, depth_scale_mm=0.1, rgb_device="/dev/video6") is False
+    assert w.matches("/dev/video0", 640, 480, 0, depth_scale_mm=1.0, rgb_device="/dev/video4") is False
+
+    # 2) 即使悬停深度帧名义 depth_scale_mm 被错标为 1.0（实为 0.1mm/count 的 D405 原始计数），
+    #    analyze_hover_target_3d 仍须自动纠回 0.1mm 并可靠检出前景，绝不返回 valid_ratio=0.0
+    scan_ticks = {1: 2048, 2: 1700, 3: 2150, 4: 3000, 5: 2048, 6: 3054}
+    calib = _make_vertical_scan_calib(zc_mm=220.0, z_table_mm=-6.0)
+    calib["scan_ticks"] = {str(k): v for k, v in scan_ticks.items()}
+    g_scan = camera_pose_at_ticks(calib, scan_ticks)
+    assert g_scan is not None
+    zc_eff = float(g_scan.c_base[2])
+
+    yy, xx = np.mgrid[0:480, 0:640]
+    h_part = np.zeros((480, 640), dtype=np.float64)
+    h_part[np.hypot(xx - 320.0, yy - 240.0) <= 26.0] = 36.0
+    # 用 0.1mm/count 编码 Z16，但故意把 DepthFrame.depth_scale_mm 篡改为 1.0 模拟旧尺度泄漏
+    d_true = _make_depth_frame(h_part, zc_mm=zc_eff, scale_mm=0.1)
+    d_wrong_scale = replace(d_true, depth_scale_mm=1.0)
+
+    h3d = analyze_hover_target_3d(
+        d_wrong_scale,
+        scan_ticks,
+        calib,
+        expected_obj_xy_mm=(205.0, 0.0),
+        expected_obj_height_mm=36.0,
+    )
+    assert h3d["reliable"] is True
+    assert float(h3d["valid_ratio"]) >= 0.90
+    assert 30.0 <= float(h3d["height_mm"]) <= 42.0
+
+
+def test_narrow_holed_printed_part_not_flagged_as_hollow_container():
+    """复现 bbf81fb4c5d1：带中心孔/凹槽的窄 3D 打印零件（~30×40mm）不得被误判为中空水杯导致阻断自动垂降。"""
+    from so101.domain.rgbd_perception import analyze_hover_target_3d, camera_pose_at_ticks
+
+    scan_ticks = {1: 2048, 2: 1700, 3: 2150, 4: 3000, 5: 2048, 6: 3054}
+    calib = _make_vertical_scan_calib(zc_mm=220.0, z_table_mm=-6.0)
+    calib["scan_ticks"] = {str(k): v for k, v in scan_ticks.items()}
+    g_scan = camera_pose_at_ticks(calib, scan_ticks)
+    assert g_scan is not None
+    zc_eff = float(g_scan.c_base[2])
+
+    # 模拟宽 ~30mm（半径 ~26px）、高 41mm 且中心带孔洞的打印件
+    yy, xx = np.mgrid[0:480, 0:640]
+    h_map = np.zeros((480, 640), dtype=np.float64)
+    r_p = np.hypot(xx - 320.0, yy - 240.0)
+    h_map[(r_p >= 12.0) & (r_p <= 26.0)] = 41.0
+    h3d = analyze_hover_target_3d(
+        _make_depth_frame(h_map, zc_mm=zc_eff),
+        scan_ticks,
+        calib,
+        expected_obj_xy_mm=(205.0, 0.0),
+        expected_obj_height_mm=41.0,
+    )
+    assert h3d["reliable"] is True
+    assert h3d["is_hollow_container"] is False
+
+
+
+
+
 

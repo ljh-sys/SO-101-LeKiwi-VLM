@@ -11,6 +11,7 @@ from so101.agent.context import SessionContext
 from so101.agent.handlers.helpers import (
     _CONTAINER_INSTR_RE,
     _COVER_OR_STACK_RE,
+    _WALLED_CONTAINER_RE,
     _dp,
     _extract_place_axis_uv,
     _fuse_homography_object_size,
@@ -486,6 +487,7 @@ def handle_hover_pixel(ctx: SessionContext, args: dict[str, Any], curr_ticks: di
         if _COVER_OR_STACK_RE.search(active_instr_p):
             return
         est_rim_h = float(ctx.saved_place_target_height_mm or 0.0)
+        rim_elevated_3d = False
         if ctx.scan_depth_frame is not None and ctx.handeye_calib is not None:
             rim_auto = _dp().measure_container_rim_3d(
                 ctx.scan_depth_frame,
@@ -494,6 +496,7 @@ def handle_hover_pixel(ctx: SessionContext, args: dict[str, Any], curr_ticks: di
                 ctx.saved_place_uv[1],
             )
             if rim_auto.get("reliable") and rim_auto.get("is_elevated"):
+                rim_elevated_3d = True
                 r_h = float(rim_auto["rim_height_mm"])
                 if est_rim_h <= 5.0 and r_h >= 18.0:
                     est_rim_h = r_h
@@ -503,6 +506,9 @@ def handle_hover_pixel(ctx: SessionContext, args: dict[str, Any], curr_ticks: di
                     or (r_h >= 55.0 and r_h >= est_rim_h * 0.55)
                 ):
                     est_rim_h = r_h
+        if _WALLED_CONTAINER_RE.search(active_instr_p) and est_rim_h < 38.0:
+            # 有壁容器（框/盒/篮/杯等）严禁因浅框薄壁/反光底面导致 3D 测矮或模型低估而被压低至 38mm 以下撞壁
+            est_rim_h = 38.0
         if est_rim_h >= 15.0:
             dp_args["place_height_mm"] = round(min(170.0, max(est_rim_h + 26.0, est_rim_h + obj_h_for_place * 0.55)), 1)
             dp_args["place_target_height_mm"] = round(est_rim_h, 1)
@@ -1051,12 +1057,16 @@ def handle_hover_pixel(ctx: SessionContext, args: dict[str, Any], curr_ticks: di
                         }
                         # D405 高置信 3D 锁定：
                         # - 常规抓点偏差 <=12mm（或纠偏后高置信 <=22mm）直接无缝自动垂降；
-                        # - 偏心抓点（off_center_grasp）若已高置信锁定前景且偏差 <=14mm（未拉偏用户指定抓点），同样放行连贯垂降；
-                        # - 重试（consecutive_empty_grasps >= 1）时只要悬停 3D 高置信精准对准（<=10mm 且物高一致），不再硬停发呆。
+                        # - 偏心抓点（off_center_grasp）若已高置信锁定前景且偏差 <=14mm（或已完成贴边伺服 <=20mm），同样放行连贯垂降；
+                        # - 重试（consecutive_empty_grasps == 1）时若悬停 3D 已高置信对准（<=10mm，或主动纠偏+物高一致 <=22mm），不再空中硬停发呆。
+                        edge_servo_applied = (
+                            isinstance(h3d.get("edge_servo_shift_mm"), (int, float))
+                            and abs(float(h3d["edge_servo_shift_mm"])) <= 22.0
+                        )
                         off_center_auto_ok = (
                             off_center_grasp
                             and ctx.consecutive_empty_grasps == 0
-                            and delta_norm_h3 <= 14.0
+                            and (delta_norm_h3 <= 14.0 or (edge_servo_applied and delta_norm_h3 <= 20.0))
                             and int(h3d.get("fg_points", 0)) >= 800
                             and float(h3d.get("valid_ratio", 0.0)) >= 0.65
                         )
@@ -1065,10 +1075,14 @@ def handle_hover_pixel(ctx: SessionContext, args: dict[str, Any], curr_ticks: di
                             and (
                                 ctx.consecutive_empty_grasps == 0
                                 or (
-                                    delta_norm_h3 <= 10.0
+                                    ctx.consecutive_empty_grasps == 1
                                     and int(h3d.get("fg_points", 0)) >= 800
                                     and float(h3d.get("valid_ratio", 0.0)) >= 0.70
                                     and h3_height_matches_scan
+                                    and (
+                                        delta_norm_h3 <= 10.0
+                                        or (bool(h3d.get("xy_shift_applied")) and delta_norm_h3 <= 22.0)
+                                    )
                                 )
                             )
                             and float(h3d.get("valid_ratio", 0.0)) >= 0.45
@@ -1130,9 +1144,9 @@ def handle_hover_pixel(ctx: SessionContext, args: dict[str, Any], curr_ticks: di
             and float(obj_h_opt) > float(vlm_h_orig) * 1.9
         )
         fb_allowed_reasons = (
-            ("inside_min_stereo_range", "height_exceeds_tip_z")
+            ("inside_min_stereo_range", "height_exceeds_tip_z", "low_valid_ratio")
             if from_cached_scan
-            else ("no_hover_foreground", "inside_min_stereo_range", "height_exceeds_tip_z")
+            else ("no_hover_foreground", "inside_min_stereo_range", "height_exceeds_tip_z", "low_valid_ratio")
         )
         if (
             args.get("auto_descend", True) is not False

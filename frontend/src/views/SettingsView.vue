@@ -97,6 +97,10 @@
           <CameraPanel :index="1" title="腕部相机" />
         </template>
 
+        <template v-else-if="activeSection === 'base_camera'">
+          <BaseCameraSettingsPanel />
+        </template>
+
         <template v-else>
           <header class="section-header">
             <div class="section-title-group">
@@ -340,6 +344,7 @@ import {
   SyncOutlined,
 } from '@ant-design/icons-vue'
 import CameraPanel from '../components/CameraPanel.vue'
+import BaseCameraSettingsPanel from '../components/BaseCameraSettingsPanel.vue'
 import BaseSettingsPanel from '../components/BaseSettingsPanel.vue'
 import { api, errorMessage } from '../api'
 import { useRobotStatus } from '../composables/useRobotStatus'
@@ -406,6 +411,7 @@ const SECTION_ITEMS = [
   { key: 'serial', label: '机械臂串口' },
   { key: 'base', label: '底盘配置' },
   { key: 'camera', label: '腕部相机' },
+  { key: 'base_camera', label: '底盘相机' },
   { key: 'llm', label: '大模型接入' },
 ] as const
 
@@ -414,7 +420,7 @@ type SectionKey = (typeof SECTION_ITEMS)[number]['key']
 const visibleSections = computed(() => SECTION_ITEMS)
 
 function normalizeSection(tab: unknown): SectionKey {
-  if (tab === 'base' || tab === 'camera' || tab === 'llm' || tab === 'serial') return tab
+  if (tab === 'base' || tab === 'camera' || tab === 'base_camera' || tab === 'llm' || tab === 'serial') return tab
   return 'serial'
 }
 

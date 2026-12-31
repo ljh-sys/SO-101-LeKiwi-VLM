@@ -1962,6 +1962,7 @@ watch(activeTab, (tab) => {
 
 onActivated(() => {
   pageActive.value = true
+  void loadCameraSettings()
   if (route.path !== '/calibration') return
   const qTab = route.query.tab
   if (qTab !== undefined && qTab !== null && qTab !== '') {

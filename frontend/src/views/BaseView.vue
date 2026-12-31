@@ -10,7 +10,7 @@
     <!-- 主视口：全画幅沉浸 FPV 画面 + 悬浮交互层 -->
     <section class="fpv-stage" :class="{ paused: !cameraOn }">
       <img
-        v-if="cameraOn && streamUrl"
+        v-if="cameraOn && streamUrl && !camError"
         :key="camNonce"
         :src="streamUrl"
         alt="底盘前置 RGB 视角"
@@ -19,13 +19,36 @@
         :style="imgTransformStyle"
         decoding="async"
         draggable="false"
-        @load="camLive = true"
-        @error="camLive = false"
+        @load="onCamLoad"
+        @error="onCamError"
       />
-      <div v-else class="fpv-paused">
-        <span>{{ camDevice ? '画面已暂停' : '未检测到 RGB 相机' }}</span>
-        <button v-if="camDevice" type="button" class="glass-btn" @click="toggleCamera">恢复画面</button>
-        <button v-else type="button" class="glass-btn" @click="refreshCamera">重新探测</button>
+      <div v-else class="fpv-standby">
+        <div class="standby-core">
+          <div class="standby-orb" :class="{ paused: !cameraOn }">
+            <svg v-if="!cameraOn" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="6.5" y="5" width="4" height="14" rx="1.2" />
+              <rect x="13.5" y="5" width="4" height="14" rx="1.2" />
+            </svg>
+            <svg v-else viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.5 6H15l1.5 2H19a2 2 0 0 1 2 2v7.5" />
+              <path d="M18.5 19H5a2 2 0 0 1-2-2V10a2 2 0 0 1 2-2h2.2" />
+              <path d="M3 3l18 18" />
+            </svg>
+          </div>
+          <div class="standby-title">{{ standbyTitle }}</div>
+          <div class="standby-desc">{{ standbyDesc }}</div>
+          <div class="standby-actions">
+            <button v-if="!cameraOn" type="button" class="standby-btn primary" @click="toggleCamera">
+              恢复画面
+            </button>
+            <button v-else type="button" class="standby-btn primary" :disabled="camProbing" @click="retryCamera">
+              {{ camProbing ? '探测中...' : '重新连接' }}
+            </button>
+            <button v-if="cameraOn" type="button" class="standby-btn ghost" @click="openBaseCameraSettings">
+              相机设置
+            </button>
+          </div>
+        </div>
       </div>
 
       <div class="fpv-vignette" aria-hidden="true" />
@@ -36,7 +59,7 @@
         <circle cx="32" cy="32" r="1.4" fill="rgba(255,255,255,0.55)" />
       </svg>
 
-      <!-- 桌面端顶部悬浮胶囊 -->
+      <!-- 桌面端顶部悬浮控制台：左相机胶囊 · 中异常告警 · 右硬件遥测与调试入口 -->
       <div class="hud-top desktop-hud-top">
         <div class="hud-pill cam-pill">
           <i class="live-dot" :class="{ on: cameraOn && camLive }" />
@@ -45,8 +68,8 @@
           <button
             type="button"
             class="hud-icon-btn"
-            :title="cameraOn ? '暂停画面' : '开启画面'"
-            :aria-label="cameraOn ? '暂停画面' : '开启画面'"
+            :title="cameraOn ? '暂停画面' : '恢复画面'"
+            :aria-label="cameraOn ? '暂停画面' : '恢复画面'"
             @click="toggleCamera"
           >
             <svg v-if="cameraOn" viewBox="0 0 16 16" fill="currentColor"><rect x="3.5" y="3" width="3" height="10" rx="1" /><rect x="9.5" y="3" width="3" height="10" rx="1" /></svg>
@@ -91,17 +114,6 @@
           <button
             type="button"
             class="hud-icon-btn"
-            :title="camFill ? '完整适配' : '铺满画幅'"
-            :aria-label="camFill ? '完整适配' : '铺满画幅'"
-            @click="camFill = !camFill"
-          >
-            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round">
-              <path d="M2.5 6V3.5a1 1 0 0 1 1-1H6M10 2.5h2.5a1 1 0 0 1 1 1V6M13.5 10v2.5a1 1 0 0 1-1 1H10M6 13.5H3.5a1 1 0 0 1-1-1V10" />
-            </svg>
-          </button>
-          <button
-            type="button"
-            class="hud-icon-btn"
             :class="{ active: isFullscreen }"
             :title="isFullscreen ? '退出全屏' : '进入全屏'"
             :aria-label="isFullscreen ? '退出全屏' : '进入全屏'"
@@ -116,13 +128,13 @@
           </button>
         </div>
 
-        <div class="hud-top-right">
+        <div class="hud-top-center">
           <div v-if="status.estop" class="hud-alert danger">
             <span>急停锁定</span>
             <button type="button" class="hud-inline-action" @click="onClearEstop">解除</button>
           </div>
           <div v-else-if="!status.connected" class="hud-alert warn">
-            <span>未连机</span>
+            <span>串口未连接</span>
             <button type="button" class="hud-inline-action" :disabled="connecting" @click="onQuickConnect">
               {{ connecting ? '连接中' : '连接' }}
             </button>
@@ -130,11 +142,68 @@
           <div v-else-if="status.watchdog_triggered" class="hud-alert info">
             已刹停
           </div>
-
           <div v-if="gamepadName" class="hud-pill gp-pill">
             <i class="live-dot on" />
             <span>手柄</span>
           </div>
+        </div>
+
+        <!-- 桌面端右上角：紧凑型三轮遥测胶囊 + 释力 + 调试抽屉开关 -->
+        <div class="hud-pill desktop-hw-dock">
+          <span class="hw-metric" :class="hwHealthClass" title="总线最低电压与最高温度">
+            <svg class="hw-batt-icon" viewBox="0 0 18 12" fill="none" aria-hidden="true">
+              <rect x="0.8" y="1.2" width="14" height="9.6" rx="2" stroke="currentColor" stroke-width="1.3" />
+              <rect x="2.6" y="3" :width="batteryBarWidth" height="6" rx="0.8" fill="currentColor" />
+              <path d="M16.5 4.2v3.6" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" />
+            </svg>
+            <b>{{ busVoltageText }}</b>
+            <em v-if="maxWheelTempText">{{ maxWheelTempText }}</em>
+          </span>
+
+          <span class="hud-sep" />
+
+          <div class="hw-wheels" aria-label="三轮实时转速">
+            <span
+              v-for="w in status.wheels"
+              :key="w.id"
+              class="hw-wheel-chip"
+              :class="{ active: Math.abs(w.present_speed) > 15 }"
+              :title="`${w.name} #${w.id} · 负载 ${Math.abs(w.load_percent).toFixed(0)}% · ${w.temperature_c ?? '--'}°C`"
+            >
+              <i class="w-micro-dot" :class="{ on: w.online }" />
+              <em>#{{ w.id }}</em>
+              <b>{{ w.present_speed }}</b>
+            </span>
+          </div>
+
+          <span class="hud-sep" />
+
+          <button
+            v-if="status.connected"
+            type="button"
+            class="hw-pill-btn"
+            :class="{ warn: !status.torque_enabled }"
+            :title="status.torque_enabled ? '释放三轮力矩' : '恢复三轮力矩'"
+            @click="onToggleTorque"
+          >
+            {{ status.torque_enabled ? '释力' : '上力' }}
+          </button>
+
+          <button
+            type="button"
+            class="hw-pill-btn"
+            :class="{ active: mobileRailOpen }"
+            title="打开轮毂遥测与总线调试抽屉"
+            @click="openDesktopInspector"
+          >
+            <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M2.5 4.5h11M2.5 8h11M2.5 11.5h11" />
+              <circle cx="5.5" cy="4.5" r="1.4" fill="currentColor" stroke="none" />
+              <circle cx="10.5" cy="8" r="1.4" fill="currentColor" stroke="none" />
+              <circle cx="6.5" cy="11.5" r="1.4" fill="currentColor" stroke="none" />
+            </svg>
+            <span>调试</span>
+          </button>
         </div>
       </div>
 
@@ -310,9 +379,9 @@
 
       <!-- 底部悬浮交互层：桌面端无摇杆（左下速度档位 + 右下QWE/ASD）；移动端纯方向箭头（左4向移动 + 右2向视角转向） -->
       <div class="hud-bottom">
-        <!-- 桌面端左下：速度读数 + 档位胶囊 -->
-        <div class="hud-center-bar desktop-vel-bar">
-          <div class="hud-vel-strip">
+        <!-- 桌面端底部居中：一体化高质感悬浮操控坞（速度 + 档位 + QWE/ASD 键盘键位，无原生滑条） -->
+        <div class="desktop-command-dock">
+          <div class="dock-vel-group">
             <div class="hv-item">
               <small>Vx</small>
               <b>{{ fmtVel(displayVx) }}</b>
@@ -329,6 +398,8 @@
             </div>
           </div>
 
+          <span class="dock-divider" />
+
           <div class="hud-gears" role="group" aria-label="速度档位">
             <button
               v-for="g in GEARS"
@@ -341,15 +412,15 @@
               {{ g.label }}
             </button>
           </div>
-        </div>
 
-        <!-- 桌面端右下：QWE/ASD 键位 + 旋转滑条 -->
-        <div class="hud-keys-box desktop-keys-box">
-          <div class="keycap-grid">
+          <span class="dock-divider" />
+
+          <div class="dock-keys-cluster" role="group" aria-label="键盘与点按操控">
             <button
               type="button"
               class="keycap"
               :class="{ on: pressedKeys.has('KeyQ') || rotHold === 1 }"
+              title="左转 (Q)"
               @pointerdown.prevent="onRotHoldDown(1, $event)"
               @pointerup="onRotHoldUp($event)"
               @pointercancel="onRotHoldUp($event)"
@@ -360,6 +431,7 @@
               type="button"
               class="keycap"
               :class="{ on: pressedKeys.has('KeyW') || padHold === 'w' }"
+              title="前进 (W)"
               @pointerdown.prevent="onPadHoldDown('w', $event)"
               @pointerup="onPadHoldUp($event)"
               @pointercancel="onPadHoldUp($event)"
@@ -370,6 +442,7 @@
               type="button"
               class="keycap"
               :class="{ on: pressedKeys.has('KeyE') || rotHold === -1 }"
+              title="右转 (E)"
               @pointerdown.prevent="onRotHoldDown(-1, $event)"
               @pointerup="onRotHoldUp($event)"
               @pointercancel="onRotHoldUp($event)"
@@ -380,6 +453,7 @@
               type="button"
               class="keycap"
               :class="{ on: pressedKeys.has('KeyA') || padHold === 'a' }"
+              title="左移 (A)"
               @pointerdown.prevent="onPadHoldDown('a', $event)"
               @pointerup="onPadHoldUp($event)"
               @pointercancel="onPadHoldUp($event)"
@@ -390,6 +464,7 @@
               type="button"
               class="keycap"
               :class="{ on: pressedKeys.has('KeyS') || padHold === 's' }"
+              title="后退 (S)"
               @pointerdown.prevent="onPadHoldDown('s', $event)"
               @pointerup="onPadHoldUp($event)"
               @pointercancel="onPadHoldUp($event)"
@@ -400,6 +475,7 @@
               type="button"
               class="keycap"
               :class="{ on: pressedKeys.has('KeyD') || padHold === 'd' }"
+              title="右移 (D)"
               @pointerdown.prevent="onPadHoldDown('d', $event)"
               @pointerup="onPadHoldUp($event)"
               @pointercancel="onPadHoldUp($event)"
@@ -407,18 +483,6 @@
               <b>D</b><i>→</i>
             </button>
           </div>
-          <input
-            v-model.number="rotSlider"
-            type="range"
-            min="-1"
-            max="1"
-            step="0.05"
-            class="rot-slider"
-            aria-label="旋转控制"
-            @pointerup="rotSlider = 0"
-            @touchend="rotSlider = 0"
-            @change="rotSlider = 0"
-          />
         </div>
 
         <!-- 移动端左下：前后左右 4 个方向箭头按键（十字 D-Pad，支持多指按住） -->
@@ -831,8 +895,32 @@ const camFps = ref(30)
 const camRotate = ref(0)
 const cameraOn = ref(true)
 const camLive = ref(false)
+const camError = ref(false)
+const camProbing = ref(false)
 const camFill = ref(true)
 const camNonce = ref(Date.now())
+
+const standbyTitle = computed(() => {
+  if (!cameraOn.value) return '前置画面已暂停'
+  if (!camDevice.value) return '未检测到前置 RGB 相机'
+  return '前置相机信号中断'
+})
+
+const standbyDesc = computed(() => {
+  if (!cameraOn.value) return '点击下方按钮即可恢复实时 FPV 视野'
+  if (!camDevice.value) return '请确认底盘 USB 摄像头已接入，或前往设置指定设备'
+  return `无法读取 ${camDevice.value}，请检查线缆或重试连接`
+})
+
+function onCamLoad(): void {
+  camLive.value = true
+  camError.value = false
+}
+
+function onCamError(): void {
+  camLive.value = false
+  camError.value = true
+}
 
 try {
   const savedRot = Number(localStorage.getItem(ROTATE_STORAGE_KEY))
@@ -893,14 +981,37 @@ function toggleCamera(): void {
   cameraOn.value = !cameraOn.value
   if (cameraOn.value) {
     camLive.value = false
+    camError.value = false
     camNonce.value = Date.now()
   }
 }
 
 function reloadCamera(): void {
   camLive.value = false
+  camError.value = false
   void resetBaseCameraWb(camDevice.value).catch(() => {})
   camNonce.value = Date.now()
+}
+
+async function retryCamera(): Promise<void> {
+  camProbing.value = true
+  camLive.value = false
+  camError.value = false
+  try {
+    await refreshCamera()
+    camNonce.value = Date.now()
+  } finally {
+    camProbing.value = false
+  }
+}
+
+async function openBaseCameraSettings(): Promise<void> {
+  document.documentElement.classList.remove('base-mobile-immersive')
+  document.documentElement.classList.remove('fpv-fullscreen')
+  if (isFullscreen.value) {
+    await toggleFullscreen()
+  }
+  await router.push({ path: '/settings', query: { tab: 'base_camera' } })
 }
 
 async function onResetWb(): Promise<void> {
@@ -941,7 +1052,6 @@ async function onToggleTorque(): Promise<void> {
 }
 
 // 独立多指触控：移动方向键（padPointerId）与视角转向键（rotPointerId）互不干扰，支持同时按住
-const rotSlider = ref(0)
 const rotHold = ref<0 | 1 | -1>(0)
 const padHold = ref<'w' | 's' | 'a' | 'd' | null>(null)
 const pressedKeys = reactive(new Set<string>())
@@ -988,7 +1098,6 @@ function resetAllInputs(): void {
   rotHold.value = 0
   padPointerId = null
   rotPointerId = null
-  rotSlider.value = 0
   sendBaseStop()
 }
 
@@ -1055,10 +1164,6 @@ function computeDesired(): { vx: number; vy: number; omega: number; active: bool
   if (pressedKeys.has('KeyD') || padHold.value === 'd') ny -= 1
   if (pressedKeys.has('KeyQ') || rotHold.value === 1) no += 1
   if (pressedKeys.has('KeyE') || rotHold.value === -1) no -= 1
-
-  if (Math.abs(rotSlider.value) > 0.05) {
-    no = -rotSlider.value
-  }
 
   const gp = readGamepadAxes()
   if (Math.abs(gp.nx) > 0 || Math.abs(gp.ny) > 0 || Math.abs(gp.no) > 0) {
@@ -1152,6 +1257,27 @@ const djiStatusClass = computed(() => {
 const busVoltageText = computed(() => {
   const v = status.value.health.min_voltage
   return v !== null ? `${v.toFixed(1)}V` : '--'
+})
+
+function openDesktopInspector(): void {
+  if (!mobileRailOpen.value) {
+    railMode.value = 'debug'
+    mobileRailOpen.value = true
+  } else {
+    mobileRailOpen.value = false
+  }
+}
+
+const maxWheelTempText = computed(() => {
+  const t = status.value.health.max_temperature
+  return t !== null ? `${t}°C` : ''
+})
+
+const hwHealthClass = computed(() => {
+  const lvl = status.value.health.level
+  if (lvl === 'critical') return 'danger'
+  if (lvl === 'warn') return 'warn'
+  return ''
 })
 
 const batteryBarWidth = computed(() => {
@@ -1448,8 +1574,7 @@ html.fpv-fullscreen .app-header {
 .cockpit {
   position: relative;
   height: calc(100dvh - 58px);
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 248px;
+  display: block;
   background: #0b1120;
   overflow: hidden;
   -webkit-user-select: none;
@@ -1485,27 +1610,101 @@ html.fpv-fullscreen .app-header {
   object-fit: cover;
 }
 
-.fpv-paused {
+.fpv-standby {
   position: absolute;
   inset: 0;
   display: flex;
-  flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 12px;
-  color: #94a3b8;
-  font-size: 13.5px;
+  padding: 24px;
+  background:
+    radial-gradient(circle at 50% 44%, rgba(30, 41, 59, 0.56) 0%, rgba(11, 17, 32, 0.96) 70%),
+    radial-gradient(rgba(148, 163, 184, 0.12) 1px, transparent 1px);
+  background-size: 100% 100%, 22px 22px;
 }
 
-.glass-btn {
-  height: 34px;
-  padding: 0 14px;
-  border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.16);
-  background: rgba(15, 23, 42, 0.72);
+.standby-core {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  text-align: center;
+  max-width: 320px;
+  gap: 6px;
+}
+
+.standby-orb {
+  width: 56px;
+  height: 56px;
+  border-radius: 50%;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 0 0 8px rgba(255, 255, 255, 0.025);
+  color: rgba(226, 232, 240, 0.78);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: 8px;
+}
+.standby-orb.paused {
+  color: rgba(248, 250, 252, 0.88);
+}
+.standby-orb svg {
+  width: 24px;
+  height: 24px;
+}
+
+.standby-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
   color: #f8fafc;
-  font-size: 13px;
+}
+
+.standby-desc {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: rgba(148, 163, 184, 0.92);
+}
+
+.standby-actions {
+  margin-top: 10px;
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.standby-btn {
+  height: 34px;
+  padding: 0 16px;
+  border-radius: 999px;
+  font-size: 12.5px;
+  font-weight: 600;
   cursor: pointer;
+  transition: transform 0.12s ease, background-color 0.15s ease, border-color 0.15s ease;
+}
+.standby-btn:active {
+  transform: scale(0.96);
+}
+.standby-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.standby-btn.primary {
+  border: none;
+  background: rgba(255, 255, 255, 0.94);
+  color: #0f172a;
+}
+.standby-btn.primary:hover {
+  background: #ffffff;
+}
+.standby-btn.ghost {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(15, 23, 42, 0.48);
+  color: #e2e8f0;
+}
+.standby-btn.ghost:hover {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.3);
 }
 
 .fpv-vignette {
@@ -1526,42 +1725,55 @@ html.fpv-fullscreen .app-header {
   display: none;
 }
 
-/* 桌面端顶部悬浮胶囊 */
+/* 桌面端顶部悬浮控制台：三段平衡布局 */
 .hud-top {
   position: absolute;
-  top: 14px;
-  left: 14px;
-  right: 14px;
-  display: flex;
+  top: 16px;
+  left: 18px;
+  right: 18px;
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  gap: 12px;
   pointer-events: none;
-  z-index: 4;
+  z-index: 6;
 }
 
-.hud-top-right {
-  display: flex;
+.cam-pill {
+  justify-self: start;
+}
+
+.hud-top-center {
+  justify-self: center;
+  display: inline-flex;
   align-items: center;
   gap: 8px;
+}
+
+.desktop-hw-dock {
+  justify-self: end;
+  height: 38px;
+  padding: 0 6px 0 13px;
+  gap: 10px;
 }
 
 .hud-pill,
 .hud-alert {
   pointer-events: auto;
-  height: 34px;
-  padding: 0 11px;
+  height: 38px;
+  padding: 0 12px;
   border-radius: 999px;
-  background: rgba(15, 23, 42, 0.66);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
+  background: rgba(11, 17, 32, 0.56);
+  backdrop-filter: blur(18px) saturate(1.55);
+  -webkit-backdrop-filter: blur(18px) saturate(1.55);
   border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.08);
   color: #f8fafc;
   font-size: 12px;
   font-weight: 500;
   display: inline-flex;
   align-items: center;
-  gap: 6px;
+  gap: 7px;
 }
 
 .hud-alert.danger {
@@ -1581,7 +1793,7 @@ html.fpv-fullscreen .app-header {
   padding: 0 9px;
   border: none;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   color: #0f172a;
   font-size: 11.5px;
   font-weight: 600;
@@ -1602,69 +1814,175 @@ html.fpv-fullscreen .app-header {
 
 .hud-sep {
   width: 1px;
-  height: 12px;
-  background: rgba(255, 255, 255, 0.18);
+  height: 14px;
+  background: rgba(255, 255, 255, 0.16);
 }
 
 .hud-icon-btn {
-  width: 26px;
-  height: 26px;
+  width: 28px;
+  height: 28px;
   padding: 0;
   border: none;
   border-radius: 50%;
   background: transparent;
-  color: #e2e8f0;
+  color: rgba(226, 232, 240, 0.9);
   display: inline-flex;
   align-items: center;
   justify-content: center;
   cursor: pointer;
-  transition: background-color 0.15s ease, color 0.15s ease;
+  transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s ease;
 }
 .hud-icon-btn:hover {
   background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
 }
+.hud-icon-btn:active {
+  transform: scale(0.92);
+}
 .hud-icon-btn.active {
-  background: rgba(255, 255, 255, 0.92);
+  background: rgba(255, 255, 255, 0.94);
   color: #0f172a;
 }
 .hud-icon-btn svg {
-  width: 13.5px;
-  height: 13.5px;
+  width: 14px;
+  height: 14px;
 }
 
-/* 桌面端底部布局：左下速度档位胶囊 + 右下 QWE/ASD 键位盒（无摇杆） */
+/* 桌面端右上角硬件状态胶囊 */
+.hw-metric {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+}
+.hw-metric b {
+  font-size: 12px;
+  font-weight: 600;
+  color: #f8fafc;
+}
+.hw-metric em {
+  font-style: normal;
+  font-size: 11px;
+  color: rgba(203, 213, 225, 0.78);
+}
+.hw-metric.warn b {
+  color: #fcd34d;
+}
+.hw-metric.danger b {
+  color: #fca5a5;
+}
+.hw-batt-icon {
+  width: 16px;
+  height: 11px;
+  color: #34d399;
+}
+.hw-metric.warn .hw-batt-icon {
+  color: #fbbf24;
+}
+.hw-metric.danger .hw-batt-icon {
+  color: #f87171;
+}
+
+.hw-wheels {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+.hw-wheel-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-variant-numeric: tabular-nums;
+  font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
+}
+.hw-wheel-chip em {
+  font-style: normal;
+  font-size: 10.5px;
+  color: rgba(148, 163, 184, 0.88);
+}
+.hw-wheel-chip b {
+  font-size: 12px;
+  font-weight: 600;
+  color: rgba(241, 245, 249, 0.92);
+  min-width: 14px;
+  text-align: right;
+}
+.hw-wheel-chip.active b {
+  color: #34d399;
+}
+.w-micro-dot {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: #64748b;
+}
+.w-micro-dot.on {
+  background: #10b981;
+}
+
+.hw-pill-btn {
+  height: 26px;
+  padding: 0 10px;
+  border: none;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.1);
+  color: #f1f5f9;
+  font-size: 11.5px;
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.hw-pill-btn:hover {
+  background: rgba(255, 255, 255, 0.2);
+  color: #ffffff;
+}
+.hw-pill-btn.active {
+  background: rgba(255, 255, 255, 0.95);
+  color: #0f172a;
+}
+.hw-pill-btn.warn {
+  background: rgba(245, 158, 11, 0.26);
+  color: #fde68a;
+}
+.hw-pill-btn svg {
+  width: 13px;
+  height: 13px;
+}
+
+/* 桌面端底部居中：一体化悬浮操控坞 */
 .hud-bottom {
   position: absolute;
-  left: 16px;
-  right: 16px;
-  bottom: max(16px, env(safe-area-inset-bottom));
+  left: 18px;
+  right: 18px;
+  bottom: max(20px, env(safe-area-inset-bottom));
   display: flex;
   align-items: flex-end;
-  justify-content: space-between;
-  gap: 14px;
+  justify-content: center;
   pointer-events: none;
-  z-index: 4;
+  z-index: 6;
 }
 
-.hud-center-bar {
+.desktop-command-dock {
   pointer-events: auto;
-  height: 42px;
-  padding: 0 6px 0 14px;
-  border-radius: 999px;
-  background: rgba(15, 23, 42, 0.68);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  padding: 8px 12px 8px 18px;
+  border-radius: 20px;
+  background: rgba(11, 17, 32, 0.62);
+  backdrop-filter: blur(22px) saturate(1.6);
+  -webkit-backdrop-filter: blur(22px) saturate(1.6);
+  border: 1px solid rgba(255, 255, 255, 0.15);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.34), inset 0 1px 0 rgba(255, 255, 255, 0.09);
+  display: inline-flex;
+  align-items: center;
+  gap: 16px;
+}
+
+.dock-vel-group {
   display: inline-flex;
   align-items: center;
   gap: 12px;
-}
-
-.hud-vel-strip {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
   color: #f8fafc;
 }
 .hv-item {
@@ -1674,19 +1992,26 @@ html.fpv-fullscreen .app-header {
 }
 .hv-item small {
   font-size: 11px;
-  color: #94a3b8;
+  font-weight: 500;
+  color: rgba(148, 163, 184, 0.92);
 }
 .hv-item b {
-  font-size: 13.5px;
+  font-size: 14px;
   font-weight: 600;
   font-variant-numeric: tabular-nums;
   font-family: var(--font-mono, ui-monospace, SFMono-Regular, monospace);
-  min-width: 38px;
+  min-width: 40px;
   text-align: right;
 }
 .hv-sep {
   width: 1px;
   height: 14px;
+  background: rgba(255, 255, 255, 0.12);
+}
+
+.dock-divider {
+  width: 1px;
+  height: 30px;
   background: rgba(255, 255, 255, 0.14);
 }
 
@@ -1697,86 +2022,107 @@ html.fpv-fullscreen .app-header {
   padding: 3px;
   border-radius: 999px;
   background: rgba(255, 255, 255, 0.08);
+  border: 1px solid rgba(255, 255, 255, 0.08);
 }
 .gear-btn {
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 12px;
   border: none;
   border-radius: 999px;
   background: transparent;
-  color: #cbd5e1;
+  color: rgba(226, 232, 240, 0.82);
   font-size: 12px;
   font-weight: 600;
   cursor: pointer;
+  transition: background-color 0.15s ease, color 0.15s ease;
+}
+.gear-btn:hover {
+  color: #ffffff;
 }
 .gear-btn.active {
   background: #ffffff;
   color: #0f172a;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.22);
 }
 
-.hud-keys-box {
-  pointer-events: auto;
-  padding: 8px;
-  border-radius: 14px;
-  background: rgba(15, 23, 42, 0.58);
-  backdrop-filter: blur(12px);
-  -webkit-backdrop-filter: blur(12px);
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  display: flex;
-  flex-direction: column;
-  gap: 7px;
-}
-
-.keycap-grid {
+.dock-keys-cluster {
   display: grid;
-  grid-template-columns: repeat(3, 42px);
-  gap: 5px;
+  grid-template-columns: repeat(3, 38px);
+  gap: 4px;
 }
+
 .keycap {
-  height: 36px;
-  border-radius: 8px;
-  border: 1px solid rgba(255, 255, 255, 0.15);
-  background: rgba(255, 255, 255, 0.08);
-  color: #e2e8f0;
-  display: flex;
-  flex-direction: column;
+  height: 27px;
+  padding: 0 5px;
+  border-radius: 7px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(241, 245, 249, 0.9);
+  display: inline-flex;
   align-items: center;
   justify-content: center;
-  line-height: 1.05;
+  gap: 3px;
+  line-height: 1;
   cursor: pointer;
   touch-action: none;
+  transition: transform 0.08s ease, background-color 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.keycap:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.26);
 }
 .keycap b {
   font-size: 11px;
+  font-weight: 600;
 }
 .keycap i {
   font-style: normal;
-  font-size: 11px;
+  font-size: 10.5px;
   opacity: 0.72;
 }
 .keycap.on {
   background: #ffffff;
   color: #0f172a;
   border-color: #ffffff;
+  transform: scale(0.94);
+}
+.keycap.on i {
+  opacity: 0.9;
 }
 
-.rot-slider {
-  width: 100%;
-  accent-color: #f8fafc;
-  cursor: ew-resize;
-}
-
+/* 桌面端按需滑出悬浮抽屉（平时完全收起，不占画幅） */
 .rail-backdrop {
-  display: none;
+  position: absolute;
+  inset: 0;
+  background: rgba(7, 11, 20, 0.22);
+  z-index: 20;
 }
 
-/* 右侧精简细线栏 */
 .telemetry-rail {
-  background: #ffffff;
-  border-left: 1px solid #e2e8f0;
+  position: absolute;
+  top: 66px;
+  right: 18px;
+  bottom: 18px;
+  width: 292px;
+  border-radius: 16px;
+  background: rgba(255, 255, 255, 0.95);
+  backdrop-filter: blur(22px) saturate(1.5);
+  -webkit-backdrop-filter: blur(22px) saturate(1.5);
+  border: 1px solid rgba(15, 23, 42, 0.08);
+  box-shadow: 0 20px 48px rgba(7, 11, 20, 0.34);
   display: flex;
   flex-direction: column;
   overflow-y: auto;
+  z-index: 25;
+  opacity: 0;
+  pointer-events: none;
+  transform: translateX(calc(100% + 28px));
+  transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.2s ease;
+}
+.telemetry-rail.open {
+  opacity: 1;
+  pointer-events: auto;
+  transform: translateX(0);
 }
 
 .rail-mode-bar {
@@ -1795,7 +2141,6 @@ html.fpv-fullscreen .app-header {
 }
 
 .rail-close-btn {
-  display: none;
   width: 28px;
   height: 28px;
   border-radius: 7px;
@@ -1803,7 +2148,14 @@ html.fpv-fullscreen .app-header {
   background: #f8fafc;
   color: #475569;
   font-size: 12px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
   cursor: pointer;
+}
+.rail-close-btn:hover {
+  background: #f1f5f9;
+  color: #0f172a;
 }
 
 .mode-seg {
@@ -2103,8 +2455,7 @@ html.fpv-fullscreen .app-header {
   }
 
   .desktop-hud-top,
-  .desktop-vel-bar,
-  .desktop-keys-box {
+  .desktop-command-dock {
     display: none;
   }
 
@@ -2287,6 +2638,7 @@ html.fpv-fullscreen .app-header {
     right: max(22px, env(safe-area-inset-right));
     bottom: max(16px, env(safe-area-inset-bottom));
     align-items: flex-end;
+    justify-content: space-between;
     gap: 12px;
   }
 
@@ -2619,9 +2971,11 @@ html.fpv-fullscreen .app-header {
     bottom: 0;
     width: min(296px, 46%);
     min-width: 248px;
+    border-radius: 0;
     z-index: 25;
     border-left: 1px solid #e2e8f0;
     box-shadow: -12px 0 36px rgba(15, 23, 42, 0.22);
+    opacity: 1;
     transform: translateX(100%);
     transition: transform 0.24s cubic-bezier(0.22, 1, 0.36, 1);
   }

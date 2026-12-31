@@ -90,87 +90,34 @@
           <a-input-number v-model:value="cfg.kinematics.base_radius_m" :min="0.05" :max="0.5" :step="0.005" style="width: 96px" />
         </div>
       </div>
-
-      <div class="setting-group-label">底盘前置 RGB 相机</div>
-
-      <div class="setting-row">
-        <div class="setting-row-info">
-          <div class="setting-row-label">相机设备</div>
-          <div class="setting-row-desc">留空自动匹配 {{ cfg.camera.name_hint || 'JYU2C-2083' }}</div>
-        </div>
-        <div class="setting-row-control">
-          <a-select
-            v-model:value="cfg.camera.device"
-            :options="camOptions"
-            allow-clear
-            placeholder="自动匹配 RGB 相机"
-            style="width: 240px"
-          />
-          <a-button @click="onResetWb">重置白平衡</a-button>
-        </div>
-      </div>
-
-      <div class="setting-row">
-        <div class="setting-row-info">
-          <div class="setting-row-label">画面旋转</div>
-          <div class="setting-row-desc">底盘前置相机默认正装 0°；倒装时可选 180°</div>
-        </div>
-        <div class="setting-row-control">
-          <a-select
-            v-model:value="cfg.camera.rotate"
-            :options="[
-              { label: '0°（正装）', value: 0 },
-              { label: '90°', value: 90 },
-              { label: '180°（倒装）', value: 180 },
-              { label: '270°', value: 270 },
-            ]"
-            style="width: 140px"
-          />
-        </div>
-      </div>
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { onActivated, onMounted, ref } from 'vue'
 import {
   App as AntApp,
   Button as AButton,
   InputNumber as AInputNumber,
-  Select as ASelect,
   Switch as ASwitch,
 } from 'ant-design-vue'
 import { errorMessage } from '../api'
 import {
-  fetchBaseCameraInfo,
   fetchBaseConfig,
-  resetBaseCameraWb,
   saveBaseConfig,
-  type BaseCameraInfo,
   type BaseConfig,
 } from '../composables/useBaseControl'
 
 const { message } = AntApp.useApp()
 const cfg = ref<BaseConfig | null>(null)
-const camInfo = ref<BaseCameraInfo | null>(null)
 const loading = ref(false)
 const saving = ref(false)
-
-const camOptions = computed(() => {
-  const list = camInfo.value?.cameras || []
-  return [
-    { label: '自动匹配 RGB 相机', value: '' },
-    ...list.map((c) => ({ label: `${c.device} · ${c.name}`, value: c.device })),
-  ]
-})
 
 async function loadConfig(): Promise<void> {
   loading.value = true
   try {
-    const [c, cam] = await Promise.all([fetchBaseConfig(), fetchBaseCameraInfo()])
-    cfg.value = c
-    camInfo.value = cam
+    cfg.value = await fetchBaseConfig()
   } catch (err) {
     message.error(errorMessage(err))
   } finally {
@@ -196,16 +143,11 @@ async function onSave(): Promise<void> {
   }
 }
 
-async function onResetWb(): Promise<void> {
-  try {
-    const res = await resetBaseCameraWb(cfg.value?.camera.device || camInfo.value?.device)
-    message.success(res.ok ? `已恢复 ${res.device} 自动白平衡` : '未检测到可调白平衡参数')
-  } catch (err) {
-    message.error(errorMessage(err))
-  }
-}
-
 onMounted(() => {
+  void loadConfig()
+})
+
+onActivated(() => {
   void loadConfig()
 })
 </script>
